@@ -45,12 +45,22 @@ jobs:
         run: |
           set -euo pipefail
           node .github/mjs/jim-request.mjs
+      - name: Upload encrypted large Jim response only (one-day retention)
+        id: large_artifact
+        if: always() && steps.route.outputs.valid == 'true' && steps.jim.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jim-encrypted-${{ github.run_id }}
+          path: ${{ runner.temp }}/jim-response-*.enc
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Publish result to linked PRIVATE-PBF Issue only
         if: always() && steps.route.outputs.valid == 'true' && steps.jim.outcome != 'skipped'
         env:
           EVIDENCE_FILE: ${{ runner.temp }}/jim-request-comment.md
           EVIDENCE_KIND: request
           ISSUE_BODY: ${{ github.event.issue.body }}
+          LARGE_RESPONSE_ARTIFACT_URL: ${{ steps.large_artifact.outputs.artifact-url }}
         shell: bash
         run: |
           set -euo pipefail

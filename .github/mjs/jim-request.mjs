@@ -1,12 +1,17 @@
 import fs from "node:fs/promises";
 import dns from "node:dns/promises";
 import net from "node:net";
+import path from "node:path";
+import { encryptResponse } from "./large-response-crypto.mjs";
 
 const apiKey = process.env.SF_BFI_PROD_APIKEY || "";
 const issueBody = process.env.ISSUE_BODY || "";
 const evidenceFile = (process.env.RUNNER_TEMP || "/tmp") + "/jim-request-comment.md";
 const fence = "\x60\x60\x60";
 const credentialOrigin = "https://gateway.prod.bravo.bfi.co.id";
+// GitHub comment max is 65,536 characters. Reserve room for the publisher's
+// request echo and PRIVATE audit wrapper; archive only if inline exceeds budget.
+const maxPrivateCommentBytes = 62000;
 
 function readRequest(text) {
   const lines = text.split(/\r?\n/);
@@ -95,6 +100,8 @@ async function main() {
   let request;
   let response;
   let result = {};
+  let responseText = null;
+  let textTruncated = false;
   let errorMessage = "";
   let sentBody;
   try {
@@ -120,12 +127,11 @@ async function main() {
       redirect: "error",
       signal: AbortSignal.timeout(30000)
     });
-    const responseText = await response.text();
-    if (Buffer.byteLength(responseText, "utf8") > 50000) {
-      result = { notice: "Response melebihi 50 KB; tidak ditampilkan." };
-    } else {
-      try { result = JSON.parse(responseText); }
-      catch { result = { text: responseText.slice(0, 2000) }; }
+    responseText = await response.text();
+    try { result = JSON.parse(responseText); }
+    catch {
+      textTruncated = responseText.length > 2000;
+      result = { text: responseText.slice(0, 2000) };
     }
     if (!response.ok) {
       errorMessage = "Gateway HTTP " + response.status;
@@ -152,8 +158,43 @@ async function main() {
     "<details>", "<summary>Response JSON — HTTP " + status + "</summary>", ""
   ];
   if (errorMessage) lines.push("Error: " + hideSecrets(errorMessage), "");
-  lines.push(fence + "json", hideSecrets(JSON.stringify(result, null, 2)), fence, "", "</details>");
-  await fs.writeFile(evidenceFile, lines.join("\n"), { mode: 0o600 });
+  const buildEvidence = payload => [
+    ...lines, fence + "json", hideSecrets(JSON.stringify(payload, null, 2)),
+    fence, "", "</details>"
+  ].join("\n");
+  let evidence = buildEvidence(result);
+
+  // publish-jim-private.mjs prepends the raw Jim Request fence. Its bytes also
+  // count against GitHub's 65,536-character IssueComment.body limit.
+  const requestBlock = issueBody.match(/(?:^|\n)### Jim Request[ \t]*\r?\n`{3}json\r?\n([\s\S]*?)\r?\n`{3}/);
+  const publisherOverhead = Buffer.byteLength(requestBlock?.[1] || "", "utf8") + 1600;
+
+  if (textTruncated || (responseText !== null && Buffer.byteLength(responseText, "utf8") > 60000) ||
+      Buffer.byteLength(evidence, "utf8") + publisherOverhead > maxPrivateCommentBytes) {
+    if (responseText === null) throw Error("Evidence exceeds comment limit before a response was received.");
+    const runId = String(process.env.GITHUB_RUN_ID || "");
+    if (!/^[0-9]+$/.test(runId)) throw Error("Invalid GitHub run identifier.");
+    // Public Actions receives ONLY AES-256-GCM ciphertext. The random key is
+    // included in this metadata file and published solely to PRIVATE-PBF.
+    const sealed = encryptResponse(Buffer.from(responseText, "utf8"));
+    await fs.writeFile(path.join(process.env.RUNNER_TEMP || "/tmp",
+      "jim-response-" + runId + ".enc"), sealed.blob, { mode: 0o600 });
+    evidence = buildEvidence({
+      notice: "Full response encrypted and stored in one-day PUBLIC Actions artifact. Key is PRIVATE-only.",
+      response_bytes: sealed.originalBytes,
+      response_sha256: sealed.originalSha256,
+      encryption: "AES-256-GCM",
+      format: "JIMENC01 + iv(12) + authTag(16) + ciphertext",
+      artifact_name: "jim-encrypted-" + runId,
+      artifact_url: "__JIM_ARTIFACT_URL__",
+      key_hex_private: sealed.keyHex,
+      decrypt_script: ".github/mjs/decrypt-jim-response.mjs"
+    });
+    if (Buffer.byteLength(evidence, "utf8") + publisherOverhead > maxPrivateCommentBytes) {
+      throw Error("Even encrypted response metadata exceeds GitHub's safe comment budget.");
+    }
+  }
+  await fs.writeFile(evidenceFile, evidence, { mode: 0o600 });
   console.log("Jim API " + (errorMessage ? "FAILED" : "SUCCESS") + " HTTP " + status + " (detail di Issue).");
 }
 await main();
