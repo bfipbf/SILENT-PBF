@@ -21,3 +21,5 @@ jobs:
           node --check .github/mjs/decrypt-jim-response.mjs
       - name: Test encrypted response round-trip and integrity
         run: node --test .github/mjs/tests/large-response-crypto.test.mjs
+      - name: Synthetic Jim Request encrypted artifact integration tests
+        run: node --test .github/mjs/tests/jim-request.test.mjs
