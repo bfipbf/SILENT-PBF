@@ -12,8 +12,16 @@ if (!token) throw Error("PRIVATE_PBF_TOKEN missing; refusing public fallback.");
 if (!Number.isSafeInteger(issue) || issue < 1) throw Error("Invalid issue number.");
 if (!file) throw Error("EVIDENCE_FILE missing.");
 
-const evidence = await fs.readFile(file, "utf8");
+let evidence = await fs.readFile(file, "utf8");
 if (!evidence.trim()) throw Error("Evidence is empty.");
+// Only PRIVATE-PBF receives the random decryption key. GitHub's upload step
+// must supply a verified artifact URL; otherwise mark the archive unavailable.
+if (evidence.includes("__JIM_ARTIFACT_URL__")) {
+  const url = process.env.LARGE_RESPONSE_ARTIFACT_URL || "";
+  const trusted = /^https:\/\/github\.com\/bfipbf\/SILENT-PBF\/actions\/runs\/[0-9]+\/artifacts\/[0-9]+$/.test(url);
+  evidence = evidence.replaceAll("__JIM_ARTIFACT_URL__",
+    trusted ? url : "UPLOAD_FAILED — file unavailable; do not repeat API call automatically");
+}
 
 // Put the exact originating gateway request in its own evidence comment, before Status.
 // The mirror issue body stays source-only. Never alter the gateway run's result.
