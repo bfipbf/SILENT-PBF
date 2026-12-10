@@ -1,0 +1,23 @@
+name: Large response evidence tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check JavaScript syntax
+        run: |
+          node --check .github/mjs/jim-request.mjs
+          node --check .github/mjs/publish-jim-private.mjs
+          node --check .github/mjs/large-response-crypto.mjs
+          node --check .github/mjs/decrypt-jim-response.mjs
+      - name: Test encrypted response round-trip and integrity
+        run: node --test .github/mjs/tests/large-response-crypto.test.mjs
