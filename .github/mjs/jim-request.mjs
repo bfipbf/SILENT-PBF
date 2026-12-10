@@ -101,6 +101,7 @@ async function main() {
   let response;
   let result = {};
   let responseText = null;
+  let textTruncated = false;
   let errorMessage = "";
   let sentBody;
   try {
@@ -128,7 +129,10 @@ async function main() {
     });
     responseText = await response.text();
     try { result = JSON.parse(responseText); }
-    catch { result = { text: responseText.slice(0, 2000) }; }
+    catch {
+      textTruncated = responseText.length > 2000;
+      result = { text: responseText.slice(0, 2000) };
+    }
     if (!response.ok) {
       errorMessage = "Gateway HTTP " + response.status;
       process.exitCode = 1;
@@ -165,7 +169,8 @@ async function main() {
   const requestBlock = issueBody.match(/(?:^|\n)### Jim Request[ \t]*\r?\n`{3}json\r?\n([\s\S]*?)\r?\n`{3}/);
   const publisherOverhead = Buffer.byteLength(requestBlock?.[1] || "", "utf8") + 1600;
 
-  if (Buffer.byteLength(evidence, "utf8") + publisherOverhead > maxPrivateCommentBytes) {
+  if (textTruncated || (responseText !== null && Buffer.byteLength(responseText, "utf8") > 60000) ||
+      Buffer.byteLength(evidence, "utf8") + publisherOverhead > maxPrivateCommentBytes) {
     if (responseText === null) throw Error("Evidence exceeds comment limit before a response was received.");
     const runId = String(process.env.GITHUB_RUN_ID || "");
     if (!/^[0-9]+$/.test(runId)) throw Error("Invalid GitHub run identifier.");
